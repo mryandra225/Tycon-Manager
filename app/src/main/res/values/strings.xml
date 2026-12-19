@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Truk Nusantara</string>
+    <string name="tab_beranda">Beranda</string>
+    <string name="tab_kontrak">Kontrak</string>
+    <string name="tab_jalanan">Jalanan</string>
+    <string name="tab_garasi">Garasi</string>
+    <string name="tab_riwayat">Riwayat</string>
+    <string name="cd_hero_banner">Ilustrasi truk ekspedisi melintasi jalur pantai Nusantara saat senja</string>
+    <string name="cd_garage_banner">Ilustrasi garasi dan bengkel armada truk Nusantara</string>
+    <string name="cd_dealer_banner">Ilustrasi dealer truk niaga Indonesia</string>
+    <string name="cd_map_nusantara">Peta interaktif rute pengiriman Nusantara</string>
+    <string name="cd_road_simulator">Simulasi perjalanan truk secara langsung di jalanan Nusantara</string>
+</resources>

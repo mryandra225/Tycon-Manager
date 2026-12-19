@@ -1,0 +1,6 @@
+{
+  "name": "Truk Nusantara",
+  "description": "Game simulasi manajemen ekspedisi & logistik truk antar-kota di Nusantara dengan armada, kontrak muatan, perawatan, dan kejadian jalanan khas Indonesia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
