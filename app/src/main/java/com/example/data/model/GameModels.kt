@@ -121,6 +121,8 @@ enum class RegionFilter(val label: String) {
 data class CompanyEntity(
     @PrimaryKey val id: Int = 1,
     val name: String = "PT Nusantara Jaya",
+    val ownerName: String = "Juragan Nusantara",
+    val hqCity: String = "Kota Surabaya",
     val cash: Long = 18_500_000L,
     val reputation: Int = 20,
     val garageLevel: Int = 1, // Slots = 1 + garageLevel (starts at 2 slots)
@@ -130,6 +132,10 @@ data class CompanyEntity(
     val totalRevenue: Long = 0L,
     val totalExpenses: Long = 0L,
     val dayCount: Int = 1,
+    val autoAcceptContracts: Boolean = false,
+    val autoRefuel: Boolean = true,
+    val autoWorkshop: Boolean = true,
+    val autoWash: Boolean = true,
 )
 
 @Entity(tableName = "trucks")
@@ -144,6 +150,7 @@ data class TruckEntity(
     val maxFuelLiters: Double,
     val fuelLiters: Double,
     val conditionPct: Double = 88.0, // 0..100
+    val cleanlinessPct: Double = 94.0, // 0..100
     val odometerKm: Int = 0,
     val baseSpeedKmh: Double,
     val fuelBurnPer100Km: Double,
@@ -263,6 +270,18 @@ data class TruckLoanEntity(
     val remainingBalance: Long get() = (totalLoanWithFee - (installmentsPaid * installmentAmount)).coerceAtLeast(0L)
     val isPaidOff: Boolean get() = installmentsPaid >= installmentsTotal || remainingBalance <= 0L
 }
+
+@Entity(tableName = "notifications")
+data class NotificationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val title: String,
+    val message: String,
+    val category: String, // EVENT, KONTRAK, SOLAR, BENGKEL, CUCI, KREDIT, TIBA, SISTEM
+    val isRead: Boolean = false,
+    val relatedTripId: Int? = null,
+    val dayNumber: Int = 1,
+    val timestamp: Long = System.currentTimeMillis(),
+)
 
 data class CityNode(
     val id: String,

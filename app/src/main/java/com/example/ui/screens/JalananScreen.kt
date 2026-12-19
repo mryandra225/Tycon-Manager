@@ -46,11 +46,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.catalog.NusantaraCatalog
 import com.example.data.model.DriveMode
 import com.example.data.model.EventChoice
 import com.example.data.model.RoadEventType
 import com.example.data.model.TripEntity
+import com.example.ui.audio.TeloletTrack
 import com.example.ui.components.GaugeBar
 import com.example.ui.components.RoadJourneyCanvas
 import com.example.ui.components.StatusPill
@@ -69,6 +71,7 @@ fun JalananScreen(
     onSetDriveMode: (TripEntity, DriveMode) -> Unit,
     onSetSimSpeed: (Int) -> Unit,
     onTelolet: (TripEntity) -> Unit,
+    onSelectTeloletTrack: (Int) -> Unit,
     onToggleMute: () -> Unit,
     onWarungKopi: (TripEntity) -> Unit,
     onEmergencyFuel: (TripEntity) -> Unit,
@@ -120,8 +123,8 @@ fun JalananScreen(
     val truck = state.trucks.firstOrNull { it.id == trip.truckId }
     val driver = state.drivers.firstOrNull { it.id == trip.driverId }
     val activeEvent = trip.eventEnum
-    val originName = NusantaraCatalog.cityById[trip.originCityId]?.name ?: trip.originCityId
-    val destName = NusantaraCatalog.cityById[trip.destinationCityId]?.name ?: trip.destinationCityId
+    val originName = IndonesiaRegions.resolveNode(trip.originCityId).name
+    val destName = IndonesiaRegions.resolveNode(trip.destinationCityId).name
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -187,9 +190,11 @@ fun JalananScreen(
                             selected = t.id == trip.id,
                             onClick = { onSelectTrip(t.id) },
                             label = {
+                                val oCode = IndonesiaRegions.resolveNode(t.originCityId).code
+                                val dCode = IndonesiaRegions.resolveNode(t.destinationCityId).code
                                 Text(
-                                    if (t.activeEventType != null) "⚠ ${t.originCityId}→${t.destinationCityId}"
-                                    else "${tTruck?.nickname?.take(10) ?: t.originCityId} (${t.progressPct.toInt()}%)",
+                                    if (t.activeEventType != null) "⚠ $oCode→$dCode"
+                                    else "${tTruck?.nickname?.take(10) ?: oCode} (${t.progressPct.toInt()}%)",
                                 )
                             },
                         )
@@ -324,6 +329,14 @@ fun JalananScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    val cleanFrac = truck?.let { (it.cleanlinessPct / 100.0).toFloat() } ?: 1f
+                    GaugeBar(
+                        label = "Kebersihan Armada (Auto-Cuci Doorsmeer)",
+                        valueLabel = "${truck?.cleanlinessPct?.toInt() ?: 100}%",
+                        fraction = cleanFrac,
+                        color = if (cleanFrac < 0.48f) CanterAmber else Color(0xFF00897B),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -423,6 +436,44 @@ fun JalananScreen(
                     Icon(Icons.Filled.LocalGasStation, contentDescription = null, modifier = Modifier.size(18.dp), tint = FuelBlue)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Solar", maxLines = 1)
+                }
+            }
+        }
+
+        // Basuri Telolet Horn Selector
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(18.dp), tint = CanterAmber)
+                        Text("Nada Klakson Basuri", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.selectedTeloletIndex == -1,
+                            onClick = { onSelectTeloletTrack(-1) },
+                            label = { Text("Acak") },
+                            modifier = Modifier.testTag("telolet_track_random"),
+                        )
+                        TeloletTrack.entries.forEachIndexed { idx, track ->
+                            FilterChip(
+                                selected = state.selectedTeloletIndex == idx,
+                                onClick = { onSelectTeloletTrack(idx) },
+                                label = { Text(track.label) },
+                                modifier = Modifier.testTag("telolet_track_${idx}"),
+                            )
+                        }
+                    }
                 }
             }
         }

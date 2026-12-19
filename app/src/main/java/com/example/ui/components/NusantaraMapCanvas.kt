@@ -39,6 +39,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.catalog.NusantaraCatalog
 import com.example.data.model.TripEntity
 import com.example.ui.theme.CanterAmber
@@ -189,8 +190,8 @@ fun NusantaraMapCanvas(
 
                 // Active trips glowing paths
                 activeTrips.forEach { trip ->
-                    val a = NusantaraCatalog.cityById[trip.originCityId] ?: return@forEach
-                    val b = NusantaraCatalog.cityById[trip.destinationCityId] ?: return@forEach
+                    val a = IndonesiaRegions.resolveNode(trip.originCityId)
+                    val b = IndonesiaRegions.resolveNode(trip.destinationCityId)
                     val start = Offset(a.normX * w, a.normY * h)
                     val end = Offset(b.normX * w, b.normY * h)
                     val t = (trip.progressPct / 100.0).toFloat().coerceIn(0f, 1f)
@@ -277,7 +278,7 @@ fun NusantaraMapCanvas(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
             ) {
                 Text(
-                    text = if (activeTrips.isEmpty()) "PETA NUSANTARA • SIAP BERANGKAT"
+                    text = if (activeTrips.isEmpty()) "PETA 38 PROVINSI • ${IndonesiaRegions.totalKotaKabupaten} KOTA/KAB"
                     else "PETA LIVE • ${activeTrips.size} TRUK DI JALAN",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,

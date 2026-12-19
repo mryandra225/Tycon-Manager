@@ -5,6 +5,7 @@ import com.example.data.model.CompanyEntity
 import com.example.data.model.ContractEntity
 import com.example.data.model.DriverEntity
 import com.example.data.model.LedgerEntity
+import com.example.data.model.NotificationEntity
 import com.example.data.model.TripEntity
 import com.example.data.model.TruckEntity
 import com.example.data.model.TruckLoanEntity
@@ -20,6 +21,7 @@ class GameRepository(private val dao: GameDao) {
     val completedTrips: Flow<List<TripEntity>> = dao.observeCompletedTrips()
     val ledger: Flow<List<LedgerEntity>> = dao.observeLedger()
     val activeLoans: Flow<List<TruckLoanEntity>> = dao.observeActiveLoans()
+    val notifications: Flow<List<NotificationEntity>> = dao.observeNotifications()
 
     suspend fun ensureSeeded() {
         if (dao.getCompany() != null) return
@@ -33,6 +35,7 @@ class GameRepository(private val dao: GameDao) {
         dao.clearTrucks()
         dao.clearLedger()
         dao.clearLoans()
+        dao.clearNotifications()
         seedFreshGame()
     }
 
@@ -87,6 +90,14 @@ class GameRepository(private val dao: GameDao) {
                 dayNumber = 1,
             ),
         )
+        dao.insertNotification(
+            NotificationEntity(
+                title = "Selamat Datang di Truk Nusantara!",
+                message = "Jalur pengiriman kini mencakup ${com.example.data.catalog.IndonesiaRegions.provinceCount} provinsi & ${com.example.data.catalog.IndonesiaRegions.totalKotaKabupaten} kota/kabupaten. Sopir otomatis isi solar, servis & cuci truk!",
+                category = "SISTEM",
+                dayNumber = 1,
+            ),
+        )
     }
 
     suspend fun getCompany(): CompanyEntity? = dao.getCompany()
@@ -122,4 +133,25 @@ class GameRepository(private val dao: GameDao) {
     suspend fun getActiveLoans(): List<TruckLoanEntity> = dao.getActiveLoans()
     suspend fun insertLoan(loan: TruckLoanEntity): Long = dao.insertLoan(loan)
     suspend fun updateLoan(loan: TruckLoanEntity) = dao.updateLoan(loan)
+
+    suspend fun addNotification(
+        title: String,
+        message: String,
+        category: String,
+        dayNumber: Int,
+        relatedTripId: Int? = null,
+    ) {
+        dao.insertNotification(
+            NotificationEntity(
+                title = title,
+                message = message,
+                category = category,
+                dayNumber = dayNumber,
+                relatedTripId = relatedTripId,
+            ),
+        )
+    }
+
+    suspend fun markAllNotificationsRead() = dao.markAllNotificationsRead()
+    suspend fun clearNotifications() = dao.clearNotifications()
 }

@@ -120,4 +120,17 @@ interface GameDao {
 
     @Query("DELETE FROM truck_loans")
     suspend fun clearLoans()
+
+    // Persistent Bell Notifications
+    @Query("SELECT * FROM notifications ORDER BY id DESC LIMIT 60")
+    fun observeNotifications(): Flow<List<com.example.data.model.NotificationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotification(notification: com.example.data.model.NotificationEntity)
+
+    @Query("UPDATE notifications SET isRead = 1 WHERE isRead = 0")
+    suspend fun markAllNotificationsRead()
+
+    @Query("DELETE FROM notifications")
+    suspend fun clearNotifications()
 }

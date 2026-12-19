@@ -61,7 +61,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.model.TripEntity
+import com.example.ui.components.AppTopHeaderBar
+import com.example.ui.components.NotificationCenterSheet
+import com.example.ui.components.ProfileSheet
 import com.example.ui.components.TopEventBanner
 import com.example.ui.components.formatRupiah
 import com.example.ui.screens.BerandaScreen
@@ -104,6 +108,8 @@ class MainActivity : ComponentActivity() {
 fun TrukNusantaraApp(viewModel: GameViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(AppTab.BERANDA) }
+    var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
+    var showProfileSheet by rememberSaveable { mutableStateOf(false) }
 
     // Return to Beranda when pressing system Back from secondary tabs
     BackHandler(enabled = currentTab != AppTab.BERANDA) {
@@ -164,6 +170,12 @@ fun TrukNusantaraApp(viewModel: GameViewModel = viewModel()) {
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
+                    AppTopHeaderBar(
+                        company = state.company,
+                        unreadCount = state.unreadNotificationCount,
+                        onOpenNotifications = { showNotificationsSheet = true },
+                        onOpenProfile = { showProfileSheet = true },
+                    )
                     TopEventBanner(
                         message = state.bannerMessage,
                         isAlert = state.bannerIsAlert,
@@ -215,6 +227,12 @@ fun TrukNusantaraApp(viewModel: GameViewModel = viewModel()) {
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
+                    AppTopHeaderBar(
+                        company = state.company,
+                        unreadCount = state.unreadNotificationCount,
+                        onOpenNotifications = { showNotificationsSheet = true },
+                        onOpenProfile = { showProfileSheet = true },
+                    )
                     TopEventBanner(
                         message = state.bannerMessage,
                         isAlert = state.bannerIsAlert,
@@ -236,6 +254,37 @@ fun TrukNusantaraApp(viewModel: GameViewModel = viewModel()) {
         TripArrivalDialog(
             trip = finished,
             onDismiss = viewModel::dismissArrivedSummary,
+        )
+    }
+
+    if (showNotificationsSheet) {
+        NotificationCenterSheet(
+            notifications = state.notifications,
+            activeTripIds = state.activeTrips.map { it.id }.toSet(),
+            onMarkAllRead = viewModel::markAllNotificationsRead,
+            onClearAll = viewModel::clearNotifications,
+            onOpenTrip = { tripId ->
+                viewModel.selectTrip(tripId)
+                showNotificationsSheet = false
+                currentTab = AppTab.JALANAN
+            },
+            onDismiss = { showNotificationsSheet = false },
+        )
+    }
+
+    if (showProfileSheet) {
+        ProfileSheet(
+            company = state.company,
+            isSoundMuted = state.isSoundMuted,
+            selectedTeloletIndex = state.selectedTeloletIndex,
+            onSelectTeloletTrack = { idx -> viewModel.selectTeloletTrack(idx, preview = true) },
+            onSaveProfile = viewModel::updateCompanyProfile,
+            onToggleAutoAccept = viewModel::toggleAutoAcceptContracts,
+            onToggleAutoRefuel = viewModel::toggleAutoRefuel,
+            onToggleAutoWorkshop = viewModel::toggleAutoWorkshop,
+            onToggleAutoWash = viewModel::toggleAutoWash,
+            onToggleMute = viewModel::toggleSoundMute,
+            onDismiss = { showProfileSheet = false },
         )
     }
 }
@@ -295,6 +344,7 @@ private fun ScreenContent(
                 onNavigate(AppTab.JALANAN)
             },
             onRefreshContracts = viewModel::refreshContracts,
+            onToggleAutoAccept = viewModel::toggleAutoAcceptContracts,
             onGoToGarasi = { onNavigate(AppTab.GARASI) },
             modifier = modifier,
         )
@@ -305,6 +355,7 @@ private fun ScreenContent(
             onSetDriveMode = viewModel::setDriveMode,
             onSetSimSpeed = viewModel::setSimSpeed,
             onTelolet = viewModel::triggerTelolet,
+            onSelectTeloletTrack = { idx -> viewModel.selectTeloletTrack(idx, preview = true) },
             onToggleMute = viewModel::toggleSoundMute,
             onWarungKopi = viewModel::stopAtWarungKopi,
             onEmergencyFuel = viewModel::emergencyRefuelOnRoad,
@@ -317,6 +368,7 @@ private fun ScreenContent(
             state = state,
             onRefuel = viewModel::refuelTruck,
             onService = viewModel::serviceTruck,
+            onWash = viewModel::washTruck,
             onUpgradePart = viewModel::upgradeTruckPart,
             onBuyTruck = viewModel::buyTruck,
             onBuyTruckOnCredit = viewModel::buyTruckOnCredit,
@@ -353,8 +405,10 @@ private fun TripArrivalDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val originName = IndonesiaRegions.resolveNode(trip.originCityId).name
+                val destName = IndonesiaRegions.resolveNode(trip.destinationCityId).name
                 Text(
-                    text = "${trip.originCityId} → ${trip.destinationCityId} • ${trip.cargoType}",
+                    text = "$originName → $destName • ${trip.cargoType}",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

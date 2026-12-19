@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Person
@@ -34,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -49,7 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.catalog.NusantaraCatalog
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.model.ContractEntity
 import com.example.data.model.DriverEntity
 import com.example.data.model.RegionFilter
@@ -70,6 +72,7 @@ fun KontrakScreen(
     state: GameUiState,
     onDispatch: (ContractEntity, Int, Int) -> Unit,
     onRefreshContracts: () -> Unit,
+    onToggleAutoAccept: () -> Unit,
     onGoToGarasi: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -100,7 +103,7 @@ fun KontrakScreen(
                     style = MaterialTheme.typography.headlineMedium,
                 )
                 Text(
-                    text = "${state.idleTrucks.size} truk siap • ${state.idleDrivers.size} sopir bebas",
+                    text = "${IndonesiaRegions.provinceCount} provinsi • ${IndonesiaRegions.totalKotaKabupaten} kota/kab • ${state.idleTrucks.size} truk siap",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -113,6 +116,52 @@ fun KontrakScreen(
                     imageVector = Icons.Filled.Refresh,
                     contentDescription = "Muat kontrak baru",
                     tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        // Auto-Accept Contract Toggle Card
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = if (state.company.autoAcceptContracts) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoMode,
+                    contentDescription = null,
+                    tint = if (state.company.autoAcceptContracts) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Otomatis Terima Kontrak",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (state.company.autoAcceptContracts) "Aktif: truk & sopir siap langsung berangkat otomatis"
+                        else "Nonaktif: pilih & berangkatkan kontrak secara manual",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.company.autoAcceptContracts,
+                    onCheckedChange = { onToggleAutoAccept() },
+                    modifier = Modifier.testTag("switch_auto_accept"),
                 )
             }
         }
@@ -203,8 +252,10 @@ private fun ContractCard(
     locked: Boolean,
     onSelect: () -> Unit,
 ) {
-    val originName = NusantaraCatalog.cityById[contract.originCityId]?.name ?: contract.originCityId
-    val destName = NusantaraCatalog.cityById[contract.destinationCityId]?.name ?: contract.destinationCityId
+    val originNode = IndonesiaRegions.resolveNode(contract.originCityId)
+    val destNode = IndonesiaRegions.resolveNode(contract.destinationCityId)
+    val originName = originNode.name
+    val destName = destNode.name
     val riskLabel = when (contract.riskLevel) {
         3 -> "Risiko Tinggi"
         2 -> "Risiko Sedang"
@@ -355,8 +406,10 @@ private fun DispatchSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Berangkatkan Armada", style = MaterialTheme.typography.headlineSmall)
+        val originLabel = IndonesiaRegions.resolveNode(contract.originCityId).name
+        val destLabel = IndonesiaRegions.resolveNode(contract.destinationCityId).name
         Text(
-            text = "${contract.originCityId} → ${contract.destinationCityId} • ${formatKm(contract.distanceKm)} • ${formatTon(contract.weightTon)} • ${formatRupiah(contract.payout)}",
+            text = "$originLabel → $destLabel • ${formatKm(contract.distanceKm)} • ${formatTon(contract.weightTon)} • ${formatRupiah(contract.payout)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

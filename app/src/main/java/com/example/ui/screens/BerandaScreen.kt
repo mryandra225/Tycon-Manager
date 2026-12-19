@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.model.CompanyTier
 import com.example.data.model.TripEntity
 import com.example.data.model.TruckEntity
@@ -130,6 +131,13 @@ fun BerandaScreen(
                             text = state.company.name,
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${state.company.ownerName} • ${state.company.hqCity}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -415,8 +423,10 @@ private fun ActiveTripMiniCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val originName = IndonesiaRegions.resolveNode(trip.originCityId).name
+                    val destName = IndonesiaRegions.resolveNode(trip.destinationCityId).name
                     Text(
-                        text = "${trip.originCityId} → ${trip.destinationCityId} • ${trip.cargoType}",
+                        text = "$originName → $destName • ${trip.cargoType}",
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

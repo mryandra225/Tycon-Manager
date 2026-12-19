@@ -12,6 +12,7 @@ import kotlin.random.Random
 
 object NusantaraCatalog {
     const val FUEL_PRICE_PER_LITER = 6_800L // Harga Solar subsidi/industri simulasi
+    const val WASH_TRUCK_COST = 55_000L // Biaya cuci truk di doorsmeer
 
     // Leasing / Kredit Truk constants
     const val LOAN_DP_RATE = 0.30
@@ -320,48 +321,97 @@ object NusantaraCatalog {
     )
 
     fun generateContracts(count: Int, currentRep: Int, currentDay: Int): List<ContractEntity> {
-        val eligibleRoutes = routeTemplates.filter { it.minRep <= currentRep + 80 }
-        val pool = if (eligibleRoutes.isNotEmpty()) eligibleRoutes else routeTemplates.take(6)
+        val eligibleStops = IndonesiaRegions.allStops.filter { it.minRep <= currentRep + 90 }
+        val pool = if (eligibleStops.size >= 4) eligibleStops else IndonesiaRegions.allStops.filter { it.island == "Jawa" }
         val result = mutableListOf<ContractEntity>()
         repeat(count) {
-            val route = pool[Random.nextInt(pool.size)]
+            val useRegionalWide = Random.nextDouble() < 0.78
             val maxCargoIndex = when {
                 currentRep >= 260 -> cargoTemplates.lastIndex
-                currentRep >= 120 -> 5
-                currentRep >= 40 -> 4
+                currentRep >= 120 -> 7
+                currentRep >= 40 -> 5
                 else -> 3
             }
             val cargo = cargoTemplates[Random.nextInt(maxCargoIndex + 1)]
-            val reverse = Random.nextBoolean()
-            val origin = if (reverse) route.to else route.from
-            val dest = if (reverse) route.from else route.to
             val rawWeight = cargo.minWeight + Random.nextDouble() * (cargo.maxWeight - cargo.minWeight)
             val weight = (rawWeight * 10.0).roundToInt() / 10.0
             val express = Random.nextDouble() < cargo.expressChance
-            val weightMultiplier = 0.85 + (weight / 10.0)
-            val expressMultiplier = if (express) 1.30 else 1.0
-            val basePayout = (route.distanceKm * cargo.ratePerKm * weightMultiplier * expressMultiplier).toLong()
-            val payout = ((basePayout + 50_000L) / 100_000L) * 100_000L
-            val timeBonus = if (express) (payout * 0.22).toLong() else (payout * 0.12).toLong()
-            val roundedBonus = ((timeBonus + 25_000L) / 50_000L) * 50_000L
-            val destName = cityById[dest]?.name ?: dest
-            result.add(
-                ContractEntity(
-                    title = "${cargo.titlePrefix} ke $destName",
-                    cargoType = cargo.label,
-                    originCityId = origin,
-                    destinationCityId = dest,
-                    distanceKm = route.distanceKm,
-                    weightTon = weight,
-                    payout = payout.coerceAtLeast(1_600_000L),
-                    timeBonus = roundedBonus.coerceAtLeast(250_000L),
-                    regionTag = route.region,
-                    isExpress = express,
-                    riskLevel = (route.riskBase + if (express) 1 else 0).coerceIn(1, 3),
-                    minReputation = route.minRep,
-                    expiresDay = currentDay + Random.nextInt(2, 5),
-                ),
-            )
+
+            if (useRegionalWide) {
+                val originStop = pool[Random.nextInt(pool.size)]
+                val destCandidates = pool.filter { it.id != originStop.id }
+                val destStop = if (destCandidates.isNotEmpty()) destCandidates[Random.nextInt(destCandidates.size)] else pool.first()
+                val dx = (destStop.normX - originStop.normX).toDouble()
+                val dy = (destStop.normY - originStop.normY).toDouble()
+                val mapDist = kotlin.math.sqrt(dx * dx + dy * dy)
+                val distKm = when {
+                    originStop.province == destStop.province -> Random.nextInt(55, 195)
+                    originStop.island == destStop.island -> (mapDist * 2800.0 + 110.0).roundToInt().coerceIn(95, 1150)
+                    else -> (mapDist * 3100.0 + 240.0).roundToInt().coerceIn(220, 2200)
+                }
+                val regionTag = if (originStop.island == "Jawa" && destStop.island == "Jawa") "JAWA" else "LINTAS"
+                val minRep = maxOf(originStop.minRep, destStop.minRep)
+                val riskLevel = when {
+                    regionTag == "LINTAS" && distKm >= 700 -> 3
+                    regionTag == "LINTAS" || express -> 2
+                    else -> 1
+                }
+                val weightMultiplier = 0.85 + (weight / 10.0)
+                val expressMultiplier = if (express) 1.32 else 1.0
+                val basePayout = (distKm * cargo.ratePerKm * weightMultiplier * expressMultiplier).toLong()
+                val payout = ((basePayout + 50_000L) / 100_000L) * 100_000L
+                val timeBonus = if (express) (payout * 0.22).toLong() else (payout * 0.12).toLong()
+                val roundedBonus = ((timeBonus + 25_000L) / 50_000L) * 50_000L
+
+                result.add(
+                    ContractEntity(
+                        title = "${cargo.titlePrefix} (${originStop.province} → ${destStop.province})",
+                        cargoType = cargo.label,
+                        originCityId = originStop.id,
+                        destinationCityId = destStop.id,
+                        distanceKm = distKm,
+                        weightTon = weight,
+                        payout = payout.coerceAtLeast(1_500_000L),
+                        timeBonus = roundedBonus.coerceAtLeast(250_000L),
+                        regionTag = regionTag,
+                        isExpress = express,
+                        riskLevel = riskLevel,
+                        minReputation = if (currentRep >= minRep) minRep else 0,
+                        expiresDay = currentDay + Random.nextInt(2, 5),
+                    ),
+                )
+            } else {
+                val eligibleRoutes = routeTemplates.filter { it.minRep <= currentRep + 80 }
+                val rPool = if (eligibleRoutes.isNotEmpty()) eligibleRoutes else routeTemplates.take(6)
+                val route = rPool[Random.nextInt(rPool.size)]
+                val reverse = Random.nextBoolean()
+                val origin = if (reverse) route.to else route.from
+                val dest = if (reverse) route.from else route.to
+                val weightMultiplier = 0.85 + (weight / 10.0)
+                val expressMultiplier = if (express) 1.30 else 1.0
+                val basePayout = (route.distanceKm * cargo.ratePerKm * weightMultiplier * expressMultiplier).toLong()
+                val payout = ((basePayout + 50_000L) / 100_000L) * 100_000L
+                val timeBonus = if (express) (payout * 0.22).toLong() else (payout * 0.12).toLong()
+                val roundedBonus = ((timeBonus + 25_000L) / 50_000L) * 50_000L
+                val destName = cityById[dest]?.name ?: dest
+                result.add(
+                    ContractEntity(
+                        title = "${cargo.titlePrefix} ke $destName",
+                        cargoType = cargo.label,
+                        originCityId = origin,
+                        destinationCityId = dest,
+                        distanceKm = route.distanceKm,
+                        weightTon = weight,
+                        payout = payout.coerceAtLeast(1_600_000L),
+                        timeBonus = roundedBonus.coerceAtLeast(250_000L),
+                        regionTag = route.region,
+                        isExpress = express,
+                        riskLevel = (route.riskBase + if (express) 1 else 0).coerceIn(1, 3),
+                        minReputation = route.minRep,
+                        expiresDay = currentDay + Random.nextInt(2, 5),
+                    ),
+                )
+            }
         }
         return result
     }

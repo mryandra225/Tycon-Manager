@@ -1,8 +1,12 @@
 package com.example.ui.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
+import androidx.annotation.RawRes
+import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,51 +16,118 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Lightweight zero-asset synthesizer for authentic Indonesian truck/bus
- * air-horn "Om Telolet Om" melodies and crisp game cues.
+ * Available real MP3 telolet horn tracks bundled in res/raw/.
+ */
+enum class TeloletTrack(
+    val label: String,
+    @RawRes val resId: Int,
+) {
+    BASURI_V3("Basuri V3", R.raw.telolet_basuri_v3),
+    BASURI_2023("Basuri 2023", R.raw.telolet_basuri_2023),
+    BUKIT_BERBUNGA("Bukit Berbunga", R.raw.telolet_bukit_berbunga),
+}
+
+/**
+ * Audio player for Indonesian truck/bus air-horn "Om Telolet Om" MP3 tracks
+ * plus lightweight synthesized arrival chimes and road alert beeps.
  */
 object TeloletSoundPlayer {
     private const val SAMPLE_RATE = 22_050
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val playerLock = Any()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private var activePlayer: MediaPlayer? = null
 
     @Volatile
     var isMuted: Boolean = false
 
-    private val teloletPatterns: List<List<Pair<Double, Int>>> = listOf(
-        // Pattern 1: Classic "Te-lo-let! Te-lo-let!"
-        listOf(
-            392.0 to 130, 0.0 to 35,
-            493.88 to 130, 0.0 to 35,
-            587.33 to 240, 0.0 to 80,
-            392.0 to 120, 0.0 to 35,
-            523.25 to 120, 0.0 to 35,
-            659.25 to 280,
-        ),
-        // Pattern 2: Upbeat Pantura riff
-        listOf(
-            440.0 to 110, 0.0 to 25,
-            554.37 to 110, 0.0 to 25,
-            659.25 to 180, 0.0 to 50,
-            554.37 to 100, 0.0 to 25,
-            659.25 to 110, 0.0 to 25,
-            783.99 to 260,
-        ),
-        // Pattern 3: Fast "Basuri" style triad
-        listOf(
-            523.25 to 95, 0.0 to 20,
-            659.25 to 95, 0.0 to 20,
-            783.99 to 110, 0.0 to 25,
-            659.25 to 95, 0.0 to 20,
-            783.99 to 110, 0.0 to 25,
-            1046.5 to 240,
-        ),
-    )
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
-    fun playTelolet() {
-        if (isMuted) return
-        val pattern = teloletPatterns[Random.nextInt(teloletPatterns.size)]
-        scope.launch {
-            playSequence(pattern, brassy = true, masterVolume = 0.55)
+    /**
+     * Plays either the chosen [TeloletTrack] or a random one from the 3 uploaded MP3s.
+     * Returns the track that was selected so the UI can show its name.
+     */
+    fun playTelolet(preferredIndex: Int = -1): TeloletTrack {
+        val tracks = TeloletTrack.entries
+        val chosen = if (preferredIndex in tracks.indices) {
+            tracks[preferredIndex]
+        } else {
+            tracks[Random.nextInt(tracks.size)]
+        }
+        if (isMuted) return chosen
+
+        val context = appContext
+        if (context == null) {
+            scope.launch { playFallbackSynth() }
+            return chosen
+        }
+
+        try {
+            stopTelolet()
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                val afd = context.resources.openRawResourceFd(chosen.resId)
+                    ?: throw IllegalStateException("Resource not found: ${chosen.resId}")
+                afd.use {
+                    setDataSource(it.fileDescriptor, it.startOffset, it.length)
+                }
+                setVolume(0.95f, 0.95f)
+                setOnCompletionListener { mp ->
+                    releaseIfActive(mp)
+                }
+                setOnErrorListener { mp, _, _ ->
+                    releaseIfActive(mp)
+                    true
+                }
+                prepare()
+                start()
+            }
+            synchronized(playerLock) {
+                activePlayer = player
+            }
+        } catch (_: Throwable) {
+            stopTelolet()
+            scope.launch { playFallbackSynth() }
+        }
+        return chosen
+    }
+
+    fun stopTelolet() {
+        synchronized(playerLock) {
+            val mp = activePlayer
+            activePlayer = null
+            if (mp != null) {
+                try {
+                    if (mp.isPlaying) mp.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    mp.release()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun releaseIfActive(mp: MediaPlayer) {
+        synchronized(playerLock) {
+            if (activePlayer === mp) {
+                activePlayer = null
+            }
+        }
+        try {
+            mp.release()
+        } catch (_: Throwable) {
         }
     }
 
@@ -82,6 +153,18 @@ object TeloletSoundPlayer {
         scope.launch {
             playSequence(notes, brassy = false, masterVolume = 0.32)
         }
+    }
+
+    private fun playFallbackSynth() {
+        val pattern = listOf(
+            392.0 to 130, 0.0 to 35,
+            493.88 to 130, 0.0 to 35,
+            587.33 to 240, 0.0 to 80,
+            392.0 to 120, 0.0 to 35,
+            523.25 to 120, 0.0 to 35,
+            659.25 to 280,
+        )
+        playSequence(pattern, brassy = true, masterVolume = 0.50)
     }
 
     private fun playSequence(
@@ -111,7 +194,6 @@ object TeloletSoundPlayer {
                         else -> 1.0
                     }
                     val sample = if (brassy) {
-                        // Dual slightly detuned air-horn harmonics for rich brassy telolet tone
                         val w1 = sin(2.0 * PI * freq * t)
                         val w2 = sin(2.0 * PI * (freq * 1.006) * t)
                         val h2 = 0.42 * sin(2.0 * PI * (freq * 2.0) * t)

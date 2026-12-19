@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Upgrade
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -78,6 +79,7 @@ fun GarasiScreen(
     state: GameUiState,
     onRefuel: (TruckEntity) -> Unit,
     onService: (TruckEntity) -> Unit,
+    onWash: (TruckEntity) -> Unit,
     onUpgradePart: (TruckEntity, String) -> Unit,
     onBuyTruck: (TruckSpec) -> Unit,
     onBuyTruckOnCredit: (TruckSpec) -> Unit,
@@ -131,7 +133,7 @@ fun GarasiScreen(
         }
 
         when (selectedTab) {
-            0 -> ArmadaTab(state, onRefuel, onService, onUpgradePart)
+            0 -> ArmadaTab(state, onRefuel, onService, onWash, onUpgradePart)
             1 -> DealerTab(state, onBuyTruck, onBuyTruckOnCredit)
             2 -> SopirTab(state, onHireDriver, onRestDriver)
             else -> EkspansiTab(state, onExpandGarage, onUpgradeWorkshop, onPayInstallment, onPayOffLoan)
@@ -144,6 +146,7 @@ private fun ArmadaTab(
     state: GameUiState,
     onRefuel: (TruckEntity) -> Unit,
     onService: (TruckEntity) -> Unit,
+    onWash: (TruckEntity) -> Unit,
     onUpgradePart: (TruckEntity, String) -> Unit,
 ) {
     LazyColumn(
@@ -246,6 +249,14 @@ private fun ArmadaTab(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    val cleanFrac = (truck.cleanlinessPct / 100.0).toFloat()
+                    GaugeBar(
+                        label = "Kebersihan",
+                        valueLabel = "${truck.cleanlinessPct.toInt()}%",
+                        fraction = cleanFrac,
+                        color = if (cleanFrac < 0.48f) CanterAmber else Color(0xFF00897B),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     Text(
                         text = "Odometer ${formatKm(truck.odometerKm)} • Mesin Lv.${truck.engineLevel} • Radiator Lv.${truck.radiatorLevel} • Ban Lv.${truck.tireLevel}",
@@ -279,6 +290,25 @@ private fun ArmadaTab(
                             Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(if (truck.conditionPct >= 98.0) "Prima" else formatRupiahCompact(serviceCost), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { onWash(truck) },
+                            enabled = !onRoad && truck.cleanlinessPct < 98.0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("wash_truck_${truck.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                        ) {
+                            Icon(Icons.Filled.WaterDrop, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF00897B))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                if (truck.cleanlinessPct >= 98.0) "Bersih" else "Cuci ${formatRupiahCompact(NusantaraCatalog.WASH_TRUCK_COST)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
 

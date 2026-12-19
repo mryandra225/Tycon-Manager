@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.catalog.IndonesiaRegions
 import com.example.data.catalog.NusantaraCatalog
 import com.example.data.local.GameRepository
 import com.example.data.local.TrukDatabase
@@ -12,6 +13,7 @@ import com.example.data.model.DriveMode
 import com.example.data.model.DriverEntity
 import com.example.data.model.EventChoice
 import com.example.data.model.LedgerEntity
+import com.example.data.model.NotificationEntity
 import com.example.data.model.RoadEventType
 import com.example.data.model.TripEntity
 import com.example.data.model.TruckEntity
@@ -20,6 +22,7 @@ import com.example.data.model.TruckSpec
 import com.example.data.model.TruckStatus
 import com.example.data.model.WeatherCondition
 import com.example.ui.audio.TeloletSoundPlayer
+import com.example.ui.audio.TeloletTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,6 +48,7 @@ data class GameUiState(
     val completedTrips: List<TripEntity> = emptyList(),
     val ledger: List<LedgerEntity> = emptyList(),
     val activeLoans: List<TruckLoanEntity> = emptyList(),
+    val notifications: List<NotificationEntity> = emptyList(),
     val simSpeed: Int = 1, // 1, 2, or 4
     val selectedTripId: Int? = null,
     val bannerMessage: String? = null,
@@ -52,10 +56,12 @@ data class GameUiState(
     val teloletBurstToken: Int = 0,
     val arrivedSummaryTrip: TripEntity? = null,
     val isSoundMuted: Boolean = false,
+    val selectedTeloletIndex: Int = -1, // -1 = Acak, 0..2 = specific TeloletTrack
 ) {
     val garageSlotCapacity: Int get() = 1 + company.garageLevel
     val serviceDiscountPct: Int get() = ((company.workshopLevel - 1) * 15).coerceAtMost(45)
     val activeEventCount: Int get() = activeTrips.count { it.activeEventType != null }
+    val unreadNotificationCount: Int get() = notifications.count { !it.isRead }
     val idleTrucks: List<TruckEntity>
         get() = trucks.filter { it.statusEnum != TruckStatus.DI_JALAN && it.conditionPct >= 15.0 }
     val hiredDrivers: List<DriverEntity> get() = drivers.filter { it.hired }
@@ -71,6 +77,7 @@ private data class LocalEphemeralState(
     val teloletBurstToken: Int = 0,
     val arrivedSummaryTrip: TripEntity? = null,
     val isSoundMuted: Boolean = false,
+    val selectedTeloletIndex: Int = -1,
 )
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
@@ -86,13 +93,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val completedTrips: List<TripEntity>,
         val ledger: List<LedgerEntity>,
         val activeLoans: List<TruckLoanEntity>,
+        val notifications: List<NotificationEntity>,
     )
 
     private val dbSnapshot = combine(
         combine(repository.company, repository.trucks, repository.drivers) { c, t, d -> Triple(c, t, d) },
         combine(repository.contracts, repository.activeTrips, repository.completedTrips) { ct, at, cp -> Triple(ct, at, cp) },
-        combine(repository.ledger, repository.activeLoans) { l, loans -> Pair(l, loans) },
-    ) { ctd, act, ll ->
+        combine(repository.ledger, repository.activeLoans, repository.notifications) { l, loans, notifs -> Triple(l, loans, notifs) },
+    ) { ctd, act, lln ->
         CoreDbSnapshot(
             company = ctd.first,
             trucks = ctd.second,
@@ -100,8 +108,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             contracts = act.first,
             activeTrips = act.second,
             completedTrips = act.third,
-            ledger = ll.first,
-            activeLoans = ll.second,
+            ledger = lln.first,
+            activeLoans = lln.second,
+            notifications = lln.third,
         )
     }
 
@@ -121,6 +130,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             completedTrips = db.completedTrips,
             ledger = db.ledger,
             activeLoans = db.activeLoans,
+            notifications = db.notifications,
             simSpeed = eph.simSpeed,
             selectedTripId = validSelected,
             bannerMessage = eph.bannerMessage,
@@ -128,6 +138,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             teloletBurstToken = eph.teloletBurstToken,
             arrivedSummaryTrip = eph.arrivedSummaryTrip,
             isSoundMuted = eph.isSoundMuted,
+            selectedTeloletIndex = eph.selectedTeloletIndex,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -138,6 +149,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var simTickCounter = 0
 
     init {
+        TeloletSoundPlayer.init(application)
         viewModelScope.launch {
             repository.ensureSeeded()
             startSimulationLoop()
@@ -158,11 +170,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun processSimulationTick(speedMult: Int) {
         val currentState = uiState.value
         if (!currentState.isReady) return
-        val trips = currentState.activeTrips
-        if (trips.isEmpty()) return
-
         val company = repository.getCompany() ?: return
         var latestCompany = company
+
+        // Periodic automation for idle trucks (auto-refuel, auto-workshop, auto-wash, auto-accept contract)
+        if (simTickCounter % 4 == 0) {
+            latestCompany = runAutoDriverCareAndContracts(latestCompany, currentState)
+        }
+
+        val trips = currentState.activeTrips
+        if (trips.isEmpty()) return
 
         for (trip in trips) {
             if (trip.completed || trip.activeEventType != null) continue
@@ -251,9 +268,63 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // Dirt / cleanliness drops during travel (faster when raining!)
+            val dirtRate = if (newWeather == WeatherCondition.HUJAN) 0.085 else 0.032
+            var nextCleanliness = (truck.cleanlinessPct - kmDelta * dirtRate).coerceAtLeast(10.0)
+            var nextFuel = newFuel
+            var nextCondition = newCondition
+            var autoRoadEventCost = 0L
+
+            // On-road automatic driver fuel refill when below 30%
+            if (latestCompany.autoRefuel && (nextFuel / truck.maxFuelLiters) < 0.30) {
+                val addL = (truck.maxFuelLiters - nextFuel).coerceAtLeast(0.0)
+                val cost = (addL * NusantaraCatalog.FUEL_PRICE_PER_LITER).toLong()
+                if (addL >= 8.0 && latestCompany.cash >= cost) {
+                    nextFuel = truck.maxFuelLiters
+                    autoRoadEventCost += cost
+                    latestCompany = latestCompany.copy(
+                        cash = latestCompany.cash - cost,
+                        totalExpenses = latestCompany.totalExpenses + cost,
+                    )
+                    repository.upsertCompany(latestCompany)
+                    repository.addLedger("Solar Otomatis (${driver.name}): ${truck.nickname}", "SOLAR", -cost, latestCompany.dayCount)
+                    repository.addNotification(
+                        title = "Solar Diisi Otomatis",
+                        message = "${driver.name} mengisi +${addL.roundToInt()}L solar untuk ${truck.nickname} (-Rp ${cost / 1000}rb).",
+                        category = "SOLAR",
+                        dayNumber = latestCompany.dayCount,
+                        relatedTripId = trip.id,
+                    )
+                }
+            }
+
+            // On-road emergency workshop visit when condition critically low (< 24%)
+            if (latestCompany.autoWorkshop && nextCondition < 24.0) {
+                val discount = 1.0 - (((latestCompany.workshopLevel - 1) * 0.15).coerceAtMost(0.45))
+                val cost = ((100.0 - nextCondition) * 42_000.0 * discount).toLong().coerceAtLeast(150_000L)
+                if (latestCompany.cash >= cost) {
+                    nextCondition = 100.0
+                    autoRoadEventCost += cost
+                    latestCompany = latestCompany.copy(
+                        cash = latestCompany.cash - cost,
+                        totalExpenses = latestCompany.totalExpenses + cost,
+                    )
+                    repository.upsertCompany(latestCompany)
+                    repository.addLedger("Servis Darurat (${driver.name}): ${truck.nickname}", "SERVIS", -cost, latestCompany.dayCount)
+                    repository.addNotification(
+                        title = "Truk Masuk Bengkel Otomatis",
+                        message = "${driver.name} menservis ${truck.nickname} di bengkel terdekat hingga 100% (-Rp ${cost / 1000}rb).",
+                        category = "BENGKEL",
+                        dayNumber = latestCompany.dayCount,
+                        relatedTripId = trip.id,
+                    )
+                }
+            }
+
             val updatedTruck = truck.copy(
-                fuelLiters = newFuel,
-                conditionPct = newCondition,
+                fuelLiters = nextFuel,
+                conditionPct = nextCondition,
+                cleanlinessPct = nextCleanliness,
                 odometerKm = truck.odometerKm + kmDelta.roundToInt(),
             )
             repository.updateTruck(updatedTruck)
@@ -266,6 +337,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 engineTempC = newTemp,
                 currentSpeedKmh = speedKmh,
                 fuelConsumedLiters = trip.fuelConsumedLiters + fuelUsed,
+                eventCosts = trip.eventCosts + autoRoadEventCost,
                 damageTakenPct = trip.damageTakenPct + wear,
                 weather = newWeather.name,
                 activeEventType = triggeredEvent?.name,
@@ -280,10 +352,113 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     val isAlert = triggeredEvent != RoadEventType.MUATAN_BALIKAN
                     if (isAlert) TeloletSoundPlayer.playAlertBeep() else TeloletSoundPlayer.playArrivalChime()
                     val msg = "${truck.nickname}: ${triggeredEvent.title}!"
+                    repository.addNotification(
+                        title = triggeredEvent.title,
+                        message = "${truck.nickname} (${driver.name}): ${triggeredEvent.description}",
+                        category = "EVENT",
+                        dayNumber = latestCompany.dayCount,
+                        relatedTripId = trip.id,
+                    )
                     showBanner(msg, isAlert = isAlert)
                 }
             }
         }
+    }
+
+    private suspend fun runAutoDriverCareAndContracts(
+        companyIn: CompanyEntity,
+        state: GameUiState,
+    ): CompanyEntity {
+        var company = companyIn
+        val hiredIdleDriver = state.idleDrivers.firstOrNull()
+
+        // 1. Auto-care for idle trucks in garage (refuel, workshop service, truck wash)
+        for (truck in state.trucks) {
+            if (truck.statusEnum == TruckStatus.DI_JALAN) continue
+            val actorName = hiredIdleDriver?.name ?: "Sopir Armada"
+            var updatedTruck = truck
+            var changed = false
+
+            if (company.autoRefuel && (updatedTruck.fuelLiters / updatedTruck.maxFuelLiters) < 0.38) {
+                val need = updatedTruck.maxFuelLiters - updatedTruck.fuelLiters
+                val cost = (need * NusantaraCatalog.FUEL_PRICE_PER_LITER).toLong()
+                if (need >= 5.0 && company.cash >= cost) {
+                    company = company.copy(cash = company.cash - cost, totalExpenses = company.totalExpenses + cost)
+                    updatedTruck = updatedTruck.copy(fuelLiters = updatedTruck.maxFuelLiters)
+                    changed = true
+                    repository.addLedger("Solar Otomatis ($actorName): ${updatedTruck.nickname}", "SOLAR", -cost, company.dayCount)
+                    repository.addNotification(
+                        title = "Solar Diisi Penuh",
+                        message = "$actorName mengisi +${need.roundToInt()}L solar di SPBU untuk ${updatedTruck.nickname} (-Rp ${cost / 1000}rb).",
+                        category = "SOLAR",
+                        dayNumber = company.dayCount,
+                    )
+                }
+            }
+
+            if (company.autoWorkshop && updatedTruck.conditionPct < 50.0) {
+                val discount = 1.0 - (((company.workshopLevel - 1) * 0.15).coerceAtMost(0.45))
+                val cost = ((100.0 - updatedTruck.conditionPct) * 42_000.0 * discount).toLong().coerceAtLeast(150_000L)
+                if (company.cash >= cost) {
+                    company = company.copy(cash = company.cash - cost, totalExpenses = company.totalExpenses + cost)
+                    updatedTruck = updatedTruck.copy(conditionPct = 100.0, status = TruckStatus.SIAP.name)
+                    changed = true
+                    repository.addLedger("Servis Bengkel Otomatis ($actorName): ${updatedTruck.nickname}", "SERVIS", -cost, company.dayCount)
+                    repository.addNotification(
+                        title = "Selesai Servis Bengkel",
+                        message = "$actorName membawa ${updatedTruck.nickname} ke bengkel hingga kondisi 100% (-Rp ${cost / 1000}rb).",
+                        category = "BENGKEL",
+                        dayNumber = company.dayCount,
+                    )
+                }
+            }
+
+            if (company.autoWash && updatedTruck.cleanlinessPct < 48.0) {
+                val cost = NusantaraCatalog.WASH_TRUCK_COST
+                if (company.cash >= cost) {
+                    company = company.copy(cash = company.cash - cost, totalExpenses = company.totalExpenses + cost)
+                    updatedTruck = updatedTruck.copy(cleanlinessPct = 100.0)
+                    changed = true
+                    repository.addLedger("Cuci Truk Doorsmeer: ${updatedTruck.nickname}", "SERVIS", -cost, company.dayCount)
+                    repository.addNotification(
+                        title = "Truk Selesai Dicuci Bersih",
+                        message = "$actorName mencuci ${updatedTruck.nickname} di doorsmeer hingga mengkilap (-Rp ${cost / 1000}rb).",
+                        category = "CUCI",
+                        dayNumber = company.dayCount,
+                    )
+                }
+            }
+
+            if (changed) {
+                repository.upsertCompany(company)
+                repository.updateTruck(updatedTruck)
+            }
+        }
+
+        // 2. Auto-accept & auto-dispatch best eligible contract
+        if (company.autoAcceptContracts) {
+            val readyTruck = state.trucks.firstOrNull { it.statusEnum == TruckStatus.SIAP && it.conditionPct >= 25.0 }
+            val readyDriver = state.idleDrivers.firstOrNull()
+            if (readyTruck != null && readyDriver != null) {
+                val eligible = state.contracts.filter { company.reputation >= it.minReputation }
+                val bestNonOverload = eligible
+                    .filter { it.weightTon <= readyTruck.capacityTon }
+                    .maxByOrNull { it.payout }
+                val chosen = bestNonOverload ?: eligible.maxByOrNull { it.payout }
+                if (chosen != null) {
+                    val oName = IndonesiaRegions.resolveNode(chosen.originCityId).name
+                    val dName = IndonesiaRegions.resolveNode(chosen.destinationCityId).name
+                    dispatchContractInternal(chosen, readyTruck, readyDriver, company.dayCount, isAuto = true)
+                    repository.addNotification(
+                        title = "Kontrak Diterima Otomatis",
+                        message = "${readyTruck.nickname} & ${readyDriver.name} berangkat $oName → $dName (${chosen.cargoType}).",
+                        category = "KONTRAK",
+                        dayNumber = company.dayCount,
+                    )
+                }
+            }
+        }
+        return company
     }
 
     private suspend fun completeTrip(
@@ -373,11 +548,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val destName = IndonesiaRegions.resolveNode(trip.destinationCityId).name
+        val originName = IndonesiaRegions.resolveNode(trip.originCityId).name
+        repository.addNotification(
+            title = "Pengiriman Tiba di Tujuan!",
+            message = "${truck.nickname} tiba di $destName dari $originName. Laba bersih ${if (netProfit >= 0) "+" else ""}Rp ${netProfit / 1000}rb$loanNotice",
+            category = "TIBA",
+            dayNumber = newCompany.dayCount,
+        )
+
         TeloletSoundPlayer.playArrivalChime()
         ephemeral.update {
             it.copy(
                 arrivedSummaryTrip = finishedTrip,
-                bannerMessage = "${truck.nickname} tiba di ${trip.destinationCityId}! Bersih ${if (netProfit >= 0) "+" else ""}Rp ${netProfit / 1000}rb$loanNotice",
+                bannerMessage = "${truck.nickname} tiba di $destName! Bersih ${if (netProfit >= 0) "+" else ""}Rp ${netProfit / 1000}rb$loanNotice",
                 bannerIsAlert = false,
             )
         }
@@ -400,42 +584,75 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 showBanner("Sopir ini sedang bertugas.", true)
                 return@launch
             }
-            val isOverload = contract.weightTon > truck.capacityTon
-            val tripId = repository.insertTrip(
-                TripEntity(
-                    contractTitle = contract.title,
-                    cargoType = contract.cargoType,
-                    truckId = truck.id,
-                    driverId = driver.id,
-                    originCityId = contract.originCityId,
-                    destinationCityId = contract.destinationCityId,
-                    distanceKm = contract.distanceKm,
-                    weightTon = contract.weightTon,
-                    isOverload = isOverload,
-                    payout = contract.payout,
-                    timeBonus = contract.timeBonus,
-                    isExpress = contract.isExpress,
-                ),
-            ).toInt()
-            repository.updateTruck(truck.copy(status = TruckStatus.DI_JALAN.name))
-            repository.updateDriver(driver.copy(busyTruckId = truck.id))
-            repository.deleteContractById(contract.id)
-
-            // Keep market fresh
             val company = repository.getCompany()
-            if (company != null && repository.countContracts() < 6) {
-                repository.insertContracts(
-                    NusantaraCatalog.generateContracts(3, company.reputation, company.dayCount),
-                )
-            }
+            dispatchContractInternal(contract, truck, driver, company?.dayCount ?: 1, isAuto = false)
+        }
+    }
 
-            ephemeral.update { it.copy(selectedTripId = tripId) }
-            showBanner(
-                if (isOverload) "${truck.nickname} berangkat OVERLOAD! Hati-hati razia ODOL!"
-                else "${truck.nickname} berangkat ${contract.originCityId} → ${contract.destinationCityId}!",
-                isAlert = isOverload,
+    private suspend fun dispatchContractInternal(
+        contract: ContractEntity,
+        truck: TruckEntity,
+        driver: DriverEntity,
+        dayCount: Int,
+        isAuto: Boolean,
+    ): Int {
+        val isOverload = contract.weightTon > truck.capacityTon
+        val tripId = repository.insertTrip(
+            TripEntity(
+                contractTitle = contract.title,
+                cargoType = contract.cargoType,
+                truckId = truck.id,
+                driverId = driver.id,
+                originCityId = contract.originCityId,
+                destinationCityId = contract.destinationCityId,
+                distanceKm = contract.distanceKm,
+                weightTon = contract.weightTon,
+                isOverload = isOverload,
+                payout = contract.payout,
+                timeBonus = contract.timeBonus,
+                isExpress = contract.isExpress,
+            ),
+        ).toInt()
+        repository.updateTruck(truck.copy(status = TruckStatus.DI_JALAN.name))
+        repository.updateDriver(driver.copy(busyTruckId = truck.id))
+        repository.deleteContractById(contract.id)
+
+        // Keep market fresh
+        val company = repository.getCompany()
+        if (company != null && repository.countContracts() < 6) {
+            repository.insertContracts(
+                NusantaraCatalog.generateContracts(3, company.reputation, company.dayCount),
             )
         }
+
+        val originName = IndonesiaRegions.resolveNode(contract.originCityId).name
+        val destName = IndonesiaRegions.resolveNode(contract.destinationCityId).name
+
+        if (!isAuto) {
+            ephemeral.update { it.copy(selectedTripId = tripId) }
+            repository.addNotification(
+                title = "Armada Berangkat",
+                message = "${truck.nickname} (${driver.name}) berangkat $originName → $destName (${contract.cargoType}).",
+                category = "KONTRAK",
+                dayNumber = dayCount,
+                relatedTripId = tripId,
+            )
+            showBanner(
+                if (isOverload) "${truck.nickname} berangkat OVERLOAD! Hati-hati razia ODOL!"
+                else "${truck.nickname} berangkat $originName → $destName!",
+                isAlert = isOverload,
+            )
+        } else {
+            // Only select if user has no active selection
+            ephemeral.update {
+                if (it.selectedTripId == null) it.copy(selectedTripId = tripId) else it
+            }
+            showBanner(
+                "Auto-Kontrak: ${truck.nickname} berangkat $originName → $destName!",
+                isAlert = false,
+            )
+        }
+        return tripId
     }
 
     fun resolveRoadEvent(trip: TripEntity, choice: EventChoice) {
@@ -495,23 +712,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerTelolet(trip: TripEntity) {
-        TeloletSoundPlayer.playTelolet()
+        val played = TeloletSoundPlayer.playTelolet(ephemeral.value.selectedTeloletIndex)
         viewModelScope.launch {
             val driver = repository.getDriverById(trip.driverId) ?: return@launch
             repository.updateDriver(driver.copy(staminaPct = (driver.staminaPct + 4.0).coerceAtMost(100.0)))
             ephemeral.update {
                 it.copy(
                     teloletBurstToken = it.teloletBurstToken + 1,
-                    bannerMessage = "Om Telolet Om! Basuri berbunyi • Semangat sopir +4%",
+                    bannerMessage = "Om Telolet Om! ${played.label} berbunyi • Semangat sopir +4%",
                     bannerIsAlert = false,
                 )
             }
         }
     }
 
+    fun selectTeloletTrack(index: Int, preview: Boolean = true) {
+        ephemeral.update { it.copy(selectedTeloletIndex = index) }
+        if (preview) {
+            val played = TeloletSoundPlayer.playTelolet(index)
+            val label = if (index == -1) "Mode Acak (${played.label})" else played.label
+            showBanner("Nada telolet dipilih: $label", isAlert = false)
+        }
+    }
+
     fun toggleSoundMute() {
         val nextMuted = !ephemeral.value.isSoundMuted
         TeloletSoundPlayer.isMuted = nextMuted
+        if (nextMuted) {
+            TeloletSoundPlayer.stopTelolet()
+        }
         ephemeral.update {
             it.copy(
                 isSoundMuted = nextMuted,
@@ -901,7 +1130,119 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             repository.insertContracts(
                 NusantaraCatalog.generateContracts(8, company.reputation, company.dayCount),
             )
-            showBanner("Daftar kontrak baru dari pasar logistik Nusantara dimuat!", false)
+            showBanner("Daftar kontrak baru dari 38 provinsi Nusantara dimuat!", false)
+        }
+    }
+
+    fun washTruck(truck: TruckEntity) {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            if (truck.cleanlinessPct >= 98.0) {
+                showBanner("${truck.nickname} sudah bersih mengkilap!", false)
+                return@launch
+            }
+            val cost = NusantaraCatalog.WASH_TRUCK_COST
+            if (company.cash < cost) {
+                showBanner("Kas belum cukup untuk cuci truk (Rp ${cost / 1000}rb).", true)
+                return@launch
+            }
+            repository.upsertCompany(
+                company.copy(cash = company.cash - cost, totalExpenses = company.totalExpenses + cost),
+            )
+            repository.updateTruck(truck.copy(cleanlinessPct = 100.0))
+            repository.addLedger("Cuci Truk Doorsmeer: ${truck.nickname}", "SERVIS", -cost, company.dayCount)
+            repository.addNotification(
+                title = "Truk Selesai Dicuci",
+                message = "${truck.nickname} sudah dicuci bersih mengkilap (-Rp ${cost / 1000}rb).",
+                category = "CUCI",
+                dayNumber = company.dayCount,
+            )
+            showBanner("${truck.nickname} bersih mengkilap 100%!", false)
+        }
+    }
+
+    fun updateCompanyProfile(name: String, ownerName: String, hqCity: String) {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            val cleanName = name.trim().ifBlank { company.name }
+            val cleanOwner = ownerName.trim().ifBlank { company.ownerName }
+            val cleanHq = hqCity.trim().ifBlank { company.hqCity }
+            repository.upsertCompany(
+                company.copy(
+                    name = cleanName,
+                    ownerName = cleanOwner,
+                    hqCity = cleanHq,
+                ),
+            )
+            repository.addNotification(
+                title = "Profil Usaha Diperbarui",
+                message = "Nama usaha kini \"$cleanName\" • Pemilik: $cleanOwner • Markas: $cleanHq.",
+                category = "SISTEM",
+                dayNumber = company.dayCount,
+            )
+            showBanner("Profil usaha \"$cleanName\" tersimpan!", false)
+        }
+    }
+
+    fun toggleAutoAcceptContracts() {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            val next = !company.autoAcceptContracts
+            repository.upsertCompany(company.copy(autoAcceptContracts = next))
+            showBanner(
+                if (next) "Auto-Terima Kontrak AKTIF! Armada siap akan otomatis berangkat."
+                else "Auto-Terima Kontrak dimatikan.",
+                isAlert = false,
+            )
+        }
+    }
+
+    fun toggleAutoRefuel() {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            val next = !company.autoRefuel
+            repository.upsertCompany(company.copy(autoRefuel = next))
+            showBanner(
+                if (next) "Sopir otomatis isi solar AKTIF." else "Isi solar otomatis dimatikan.",
+                isAlert = false,
+            )
+        }
+    }
+
+    fun toggleAutoWorkshop() {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            val next = !company.autoWorkshop
+            repository.upsertCompany(company.copy(autoWorkshop = next))
+            showBanner(
+                if (next) "Sopir otomatis ke bengkel AKTIF." else "Servis bengkel otomatis dimatikan.",
+                isAlert = false,
+            )
+        }
+    }
+
+    fun toggleAutoWash() {
+        viewModelScope.launch {
+            val company = repository.getCompany() ?: return@launch
+            val next = !company.autoWash
+            repository.upsertCompany(company.copy(autoWash = next))
+            showBanner(
+                if (next) "Sopir otomatis cuci truk AKTIF." else "Cuci truk otomatis dimatikan.",
+                isAlert = false,
+            )
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            repository.markAllNotificationsRead()
+        }
+    }
+
+    fun clearNotifications() {
+        viewModelScope.launch {
+            repository.clearNotifications()
+            showBanner("Semua notifikasi telah dibersihkan.", false)
         }
     }
 
@@ -933,5 +1274,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun showBanner(message: String, isAlert: Boolean) {
         ephemeral.update { it.copy(bannerMessage = message, bannerIsAlert = isAlert) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        TeloletSoundPlayer.stopTelolet()
     }
 }
